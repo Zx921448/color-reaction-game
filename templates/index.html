@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>顏色文字反應挑戰</title>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; font-family: "Noto Sans TC", Arial, sans-serif;
+      color: #172033; background: linear-gradient(135deg, #dbeafe, #f5d0fe);
+      display: flex; justify-content: center; align-items: center; padding: 24px;
+    }
+    .panel {
+      width: min(760px, 100%); background: rgba(255,255,255,.96);
+      border-radius: 24px; padding: 30px; box-shadow: 0 18px 55px #1e293b22;
+    }
+    h1 { text-align: center; margin: 0 0 8px; font-size: 30px; }
+    h2 { margin: 0 0 14px; }
+    .sub { text-align: center; color: #64748b; margin: 0 0 24px; }
+    .field { width: 100%; padding: 13px 15px; border: 1px solid #cbd5e1; border-radius: 12px; font-size: 16px; margin: 7px 0; }
+    .btn {
+      border: 0; border-radius: 12px; padding: 13px 18px; font-size: 16px;
+      font-weight: 700; cursor: pointer; background: #4f46e5; color: white;
+      transition: .15s; margin: 5px;
+    }
+    .btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn.secondary { background: #64748b; }
+    .btn.green { background: #059669; }
+    .btn.red { background: #dc2626; }
+    .hidden { display: none !important; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .row > * { flex: 1; min-width: 130px; }
+    .center { text-align: center; }
+    .room-code { font-size: 28px; font-weight: 900; letter-spacing: 5px; color: #4f46e5; }
+    .players { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 18px 0; }
+    .player { background: #f1f5f9; border-radius: 14px; padding: 14px; text-align: center; }
+    .score { font-size: 28px; font-weight: 900; color: #4f46e5; }
+    .target { font-size: 27px; font-weight: 900; text-align: center; margin: 22px 0; }
+    .target span { color: #4f46e5; }
+    .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .choice {
+      min-height: 92px; border: 3px solid #ffffff; border-radius: 15px;
+      color: white; font-size: 23px; font-weight: 900; cursor: pointer;
+      text-shadow: 0 2px 4px #0008; box-shadow: 0 4px 10px #0f172a22;
+    }
+    .choice:disabled { cursor: not-allowed; opacity: .75; }
+    .message { min-height: 28px; text-align: center; font-weight: 700; margin: 15px 0 0; color: #475569; }
+    .status { background: #eef2ff; border-radius: 12px; padding: 12px; text-align: center; margin-top: 14px; }
+    @media (max-width: 520px) {
+      .panel { padding: 20px; }
+      .choices { gap: 8px; }
+      .choice { min-height: 78px; font-size: 19px; }
+      h1 { font-size: 25px; }
+    }
+  </style>
+</head>
+<body>
+<div class="panel">
+  <section id="home">
+    <h1>🎨 顏色文字反應挑戰</h1>
+    <p class="sub">看清楚方塊上的文字，搶先答對拿下 10 分！</p>
+    <input id="nickname" class="field" maxlength="16" placeholder="輸入你的暱稱">
+    <div class="row">
+      <button class="btn" id="createBtn">建立房間</button>
+    </div>
+    <hr style="border:0;border-top:1px solid #e2e8f0;margin:22px 0">
+    <input id="roomInput" class="field" maxlength="5" placeholder="輸入 5 碼房間代碼">
+    <button class="btn green" id="joinBtn" style="width:100%">加入房間</button>
+    <p id="homeMessage" class="message"></p>
+  </section>
+
+  <section id="game" class="hidden">
+    <div class="center">
+      <div>房間代碼</div>
+      <div id="roomCode" class="room-code"></div>
+      <p id="gameStatus" class="sub"></p>
+    </div>
+    <div class="players" id="players"></div>
+
+    <div id="waiting" class="status hidden">等待另一位玩家加入房間……</div>
+
+    <div id="playing" class="hidden">
+      <div class="target">請找出文字：<span id="targetText"></span></div>
+      <div class="choices" id="choices"></div>
+      <p id="feedback" class="message"></p>
+      <p class="sub">注意：只看方塊上的文字，不要看背景顏色！</p>
+    </div>
+
+    <div id="gameOver" class="hidden center">
+      <h2>🏆 對戰結束！</h2>
+      <p id="winnerText" style="font-size:22px;font-weight:900"></p>
+      <p id="readyText" class="status">雙方都按下繼續，才會開始新的對戰。</p>
+      <button class="btn green" id="continueBtn">繼續下一回合</button>
+      <button class="btn red" id="homeBtn">結束對戰，返回首頁</button>
+    </div>
+  </section>
+</div>
+
+<script>
+  const socket = io();
+  let myRoom = "";
+  let mySid = "";
+  let hasContinued = false;
+
+  const $ = (id) => document.getElementById(id);
+  function showHome(message = "") {
+    $("home").classList.remove("hidden");
+    $("game").classList.add("hidden");
+    $("homeMessage").textContent = message;
+    myRoom = "";
+    hasContinued = false;
+  }
+  function showGame() {
+    $("home").classList.add("hidden");
+    $("game").classList.remove("hidden");
+  }
+
+  $("createBtn").onclick = () => {
+    socket.emit("create_room", {name: $("nickname").value});
+  };
+  $("joinBtn").onclick = () => {
+    socket.emit("join_room", {name: $("nickname").value, code: $("roomInput").value});
+  };
+  $("continueBtn").onclick = () => {
+    if (!myRoom || hasContinued) return;
+    hasContinued = true;
+    $("continueBtn").disabled = true;
+    $("continueBtn").textContent = "已選擇繼續，等待對手……";
+    socket.emit("continue_match", {code: myRoom});
+  };
+  $("homeBtn").onclick = () => {
+    if (myRoom) socket.emit("return_home", {code: myRoom});
+    showHome("已結束對戰，可以重新建立或加入房間。");
+  };
+
+  socket.on("joined_room", (data) => {
+    myRoom = data.code;
+    $("roomCode").textContent = myRoom;
+    showGame();
+  });
+  socket.on("notice", (data) => {
+    $("homeMessage").textContent = data.message || "";
+  });
+  socket.on("room_state", (state) => {
+    myRoom = state.code;
+    showGame();
+    $("roomCode").textContent = state.code;
+    $("players").innerHTML = "";
+    state.players.forEach((p) => {
+      const card = document.createElement("div");
+      card.className = "player";
+      card.innerHTML = `<div>${escapeHtml(p.name)}</div><div class="score">${p.score} / 10</div>`;
+      $("players").appendChild(card);
+    });
+
+    $("waiting").classList.toggle("hidden", state.phase !== "waiting");
+    $("playing").classList.toggle("hidden", state.phase !== "playing");
+    $("gameOver").classList.toggle("hidden", state.phase !== "game_over");
+
+    if (state.phase === "waiting") {
+      $("gameStatus").textContent = "等待第二位玩家加入";
+    } else if (state.phase === "playing") {
+      $("gameStatus").textContent = "比賽進行中：先得到 10 分的人獲勝！";
+      $("targetText").textContent = state.question.target;
+      $("choices").innerHTML = "";
+      state.question.options.forEach((option, index) => {
+        const button = document.createElement("button");
+        button.className = "choice";
+        button.style.backgroundColor = option.background;
+        button.textContent = option.label;
+        button.onclick = () => socket.emit("answer", {code: myRoom, index});
+        $("choices").appendChild(button);
+      });
+    } else if (state.phase === "game_over") {
+      $("gameStatus").textContent = "本場對戰已結束";
+      $("winnerText").textContent = `🎉 ${state.winner} 先得到 10 分，獲得勝利！`;
+      $("readyText").textContent = hasContinued
+        ? "你已選擇繼續，等待另一位玩家……"
+        : "雙方都按下繼續，才會開始新的對戰。";
+      $("continueBtn").disabled = hasContinued;
+      if (!hasContinued) $("continueBtn").textContent = "繼續下一回合";
+    }
+  });
+  socket.on("answer_feedback", (data) => {
+    $("feedback").textContent = data.message;
+    $("feedback").style.color = data.correct ? "#059669" : "#dc2626";
+  });
+  socket.on("back_to_home", () => showHome("對戰已結束，可以重新建立或加入房間。"));
+  socket.on("opponent_left", (data) => showHome(data.message || "對手已離開。"));
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+    }[ch]));
+  }
+</script>
+</body>
+</html>
